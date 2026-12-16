@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "LSP status",
+    "description": "Shows every configured language server, whether its process is running, where it is launched from, and how often the lsp tool used it.",
+    "detail": "docs/DETAIL.md"
+  }
+}
