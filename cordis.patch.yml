@@ -1,0 +1,4 @@
+- insert:
+    - id: lspstatus
+      name: '@local/lspstatus'
+      config: {}
