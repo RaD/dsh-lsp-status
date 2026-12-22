@@ -95,6 +95,7 @@ window.__ModuleLoader__.load({
             meta: [
               h('span', { key: 'e', className: 'ls-meta-text' }, 'ошибок: ' + fmt(today.errors)),
               h('span', { key: 'u', className: 'ls-meta-text' }, 'без провайдера: ' + fmt((data.unmatched && data.unmatched.today && data.unmatched.today.total) || 0)),
+              h('span', { key: 'p', className: 'ls-meta-text' }, 'доля LSP: ' + ((data.activity && data.activity.today && data.activity.today.pct !== null && data.activity.today.pct !== undefined) ? data.activity.today.pct + '%' : '—')),
               h('span', { key: 'l', className: 'ls-meta-text' }, 'последний вызов: ' + time(today.lastUsed)),
             ],
           }),

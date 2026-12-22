@@ -140,9 +140,10 @@ export function apply(ctx) {
 
   const dayData = key => {
     let day = state.days[key];
-    if (!day || typeof day !== 'object') { day = { servers: {}, unmatched: emptyBucket() }; state.days[key] = day; }
+    if (!day || typeof day !== 'object') { day = { servers: {}, unmatched: emptyBucket(), tools: { total: 0 } }; state.days[key] = day; }
     if (!day.servers || typeof day.servers !== 'object') day.servers = {};
     if (!day.unmatched || typeof day.unmatched !== 'object') day.unmatched = emptyBucket();
+    if (!day.tools || typeof day.tools !== 'object') day.tools = { total: 0 };
     return day;
   };
 
@@ -213,6 +214,14 @@ export function apply(ctx) {
 
   const bucketFor = (dayObj, id) => (id === UNMATCHED ? dayObj.unmatched : dayObj.servers[id]) || emptyBucket();
 
+  // Share of lsp calls among all tool calls — the "LSP activity" percentage.
+  function activityFor(dayObj) {
+    const lsp = (dayObj.unmatched ? dayObj.unmatched.total : 0)
+      + Object.values(dayObj.servers || {}).reduce((sum, b) => sum + ((b && b.total) || 0), 0);
+    const tools = (dayObj.tools && dayObj.tools.total) || 0;
+    return { lsp, tools, pct: tools > 0 ? Math.round((lsp / tools) * 100) : null };
+  }
+
   async function snapshot() {
     const servers = serversConfig();
     const processes = await listProcesses().catch(() => null);
@@ -241,6 +250,14 @@ export function apply(ctx) {
       ok: true,
       lspMounted: !!servers,
       health: detectHealth(ctx.configEditor, dshAnchorPath, profileDir),
+      activity: { today: activityFor(todayData), all: (() => {
+        let lsp = 0, tools = 0;
+        for (const day of Object.values(state.days)) {
+          const a = activityFor(day);
+          lsp += a.lsp; tools += a.tools;
+        }
+        return { lsp, tools, pct: tools > 0 ? Math.round((lsp / tools) * 100) : null };
+      })() },
       startedAt,
       generatedAt: Date.now(),
       day,
@@ -266,7 +283,11 @@ export function apply(ctx) {
 
   ctx.effect(() => ctx.on('tools/result', (exec, result) => {
     try {
-      if (!exec || exec.name !== 'lsp') return;
+      if (!exec) return;
+      const dayObj = dayData(todayKey());
+      dayObj.tools = dayObj.tools || { total: 0 };
+      dayObj.tools.total += 1;
+      if (exec.name !== 'lsp') { persist(); return; }
       const args = (exec.arguments && typeof exec.arguments === 'object') ? exec.arguments : {};
       const operation = String(args.operation || '');
       const servers = serversConfig();
@@ -277,7 +298,6 @@ export function apply(ctx) {
           if (server.extensionToLanguage && Object.prototype.hasOwnProperty.call(server.extensionToLanguage, ext)) { id = serverId; break; }
         }
       }
-      const dayObj = dayData(todayKey());
       const bucket = id === UNMATCHED ? dayObj.unmatched : (dayObj.servers[id] = dayObj.servers[id] || emptyBucket());
       bucket.total += 1;
       if (result && result.isError) bucket.errors += 1;
