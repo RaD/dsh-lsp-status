@@ -43,22 +43,28 @@ window.__ModuleLoader__.load({
       const running = servers.filter(s => s.state === 'running').length;
       const broken = servers.filter(s => s.state === 'missing').length;
       const ready = servers.length - running - broken;
-      const total = servers.reduce((sum, s) => sum + (s.usage ? s.usage.total : 0), 0) + (data.unmatched ? data.unmatched.total : 0);
-      const errors = servers.reduce((sum, s) => sum + (s.usage ? s.usage.errors : 0), 0) + (data.unmatched ? data.unmatched.errors : 0);
-      const lastUsed = Math.max(0, ...servers.map(s => (s.usage && s.usage.lastUsed) || 0), (data.unmatched && data.unmatched.lastUsed) || 0);
+      const sumSide = side => ({
+        total: servers.reduce((sum, s) => sum + ((s.usage && s.usage[side] && s.usage[side].total) || 0), 0) + ((data.unmatched && data.unmatched[side] && data.unmatched[side].total) || 0),
+        errors: servers.reduce((sum, s) => sum + ((s.usage && s.usage[side] && s.usage[side].errors) || 0), 0) + ((data.unmatched && data.unmatched[side] && data.unmatched[side].errors) || 0),
+        lastUsed: Math.max(0, ...servers.map(s => (s.usage && s.usage[side] && s.usage[side].lastUsed) || 0), (data.unmatched && data.unmatched[side] && data.unmatched[side].lastUsed) || 0),
+      });
+      const today = sumSide('today');
+      const all = sumSide('all');
 
       const body = servers.length ? servers.map(s => {
-        const u = s.usage || { total: 0, errors: 0, ops: {}, lastUsed: 0 };
+        const ut = (s.usage && s.usage.today) || { total: 0, errors: 0, ops: {}, lastUsed: 0 };
+        const ua = (s.usage && s.usage.all) || ut;
         const launch = s.command + (s.args ? ' ' + s.args : '');
-        const ops = Object.entries(u.ops).map(([op, n]) => op + ': ' + n).join(' · ');
+        const ops = Object.entries(ut.ops).map(([op, n]) => op + ': ' + n).join(' · ');
         return h('tr', { key: s.id },
           h('td', { className: 'ls-server' }, h('span', { className: 'ls-hover-cell', title: s.id }, h('span', { className: 'ls-clip' }, s.id))),
           h('td', null, h(StateChip, { state: s.state, processCommand: s.processCommand })),
           h('td', { className: 'ls-launch' }, h('span', { className: 'ls-hover-cell', title: launch }, h('span', { className: 'ls-clip' }, launch))),
           h('td', { className: 'ls-ext' }, h('span', { className: 'ls-hover-cell', title: s.extensions.join(' ') }, h('span', { className: 'ls-clip' }, s.extensions.join(' ')))),
-          h('td', { className: 'ls-parrot', title: ops ? 'Операции: ' + ops : undefined }, fmt(u.total)),
-          h('td', { className: 'ls-errors' }, u.errors ? fmt(u.errors) : '—'),
-          h('td', { className: 'ls-last' }, time(u.lastUsed)));
+          h('td', { className: 'ls-parrot', title: (ops ? 'Сегодня: ' + ops + ' · ' : '') + 'всего: ' + fmt(ua.total) },
+            fmt(ut.total), h('small', { className: 'ls-sub' }, ' / ' + fmt(ua.total))),
+          h('td', { className: 'ls-errors', title: 'всего ошибок: ' + fmt(ua.errors) }, ut.errors ? fmt(ut.errors) : '—'),
+          h('td', { className: 'ls-last' }, time(ua.lastUsed)));
       }) : h('tr', null, h('td', { colSpan: 7, className: 'ls-empty' },
         data.lspMounted ? 'Серверы не настроены' : 'Плагин @deepseek-ai/dsh-lsp-stdio не смонтирован — LSP-навигация выключена'));
 
@@ -79,11 +85,19 @@ window.__ModuleLoader__.load({
             ].filter(Boolean),
           }),
           h(StatCard, {
-            label: 'Активность', big: fmt(total) + ' 🦜',
+            label: 'Сегодня', big: fmt(today.total) + ' 🦜',
             meta: [
-              h('span', { key: 'e', className: 'ls-meta-text' }, 'ошибок: ' + fmt(errors)),
-              h('span', { key: 'u', className: 'ls-meta-text' }, 'без провайдера: ' + fmt(data.unmatched ? data.unmatched.total : 0)),
-              h('span', { key: 'l', className: 'ls-meta-text' }, 'последний вызов: ' + time(lastUsed)),
+              h('span', { key: 'e', className: 'ls-meta-text' }, 'ошибок: ' + fmt(today.errors)),
+              h('span', { key: 'u', className: 'ls-meta-text' }, 'без провайдера: ' + fmt((data.unmatched && data.unmatched.today && data.unmatched.today.total) || 0)),
+              h('span', { key: 'l', className: 'ls-meta-text' }, 'последний вызов: ' + time(today.lastUsed)),
+            ],
+          }),
+          h(StatCard, {
+            label: 'За всё время', big: fmt(all.total),
+            meta: [
+              h('span', { key: 'e', className: 'ls-meta-text' }, 'ошибок: ' + fmt(all.errors)),
+              h('span', { key: 'u', className: 'ls-meta-text' }, 'без провайдера: ' + fmt((data.unmatched && data.unmatched.all && data.unmatched.all.total) || 0)),
+              h('span', { key: 'l', className: 'ls-meta-text' }, 'последний вызов: ' + time(all.lastUsed)),
             ],
           })),
         h('section', { className: 'ls-panel' },
@@ -107,7 +121,8 @@ window.__ModuleLoader__.load({
 .ls-hero p{margin:0;font-size:15px;color:var(--dsw-alias-label-secondary)}
 .ls-btn{border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);border-radius:10px;padding:9px 16px;font:inherit;cursor:pointer;transition:border-color .15s,background .15s}
 .ls-btn:hover{border-color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 8%,var(--dsw-alias-bg-layer-1))}
-.ls-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-bottom:20px}
+.ls-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;margin-bottom:20px}
+.ls-sub{color:var(--dsw-alias-label-secondary);font-size:11px;font-weight:400;font-variant-numeric:tabular-nums}
 .ls-card{position:relative;overflow:hidden;padding:22px 24px;border-radius:16px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1)}
 .ls-card-accent{background:linear-gradient(135deg,var(--dsw-alias-bg-layer-1) 30%,color-mix(in srgb,var(--dsw-alias-brand-primary) 16%,var(--dsw-alias-bg-layer-1)));border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 45%,var(--dsw-alias-border-l1))}
 .ls-card-label{font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--dsw-alias-label-secondary)}
@@ -181,7 +196,7 @@ window.__ModuleLoader__.load({
         };
 
         ctx.effect(() => {
-          const timer = setInterval(refresh, 10000);
+          const timer = setInterval(refresh, 5000);
           return () => clearInterval(timer);
         }, 'lspstatus: poll');
 

@@ -1,15 +1,25 @@
-import { accessSync, constants } from 'node:fs';
+import { accessSync, constants, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 
 const LSP_PACKAGE = '@deepseek-ai/dsh-lsp-stdio';
 const UNMATCHED = '__unmatched__';
 const HOME = homedir();
+const STATE_PATH = fileURLToPath(new URL('./state.json', import.meta.url));
 
 // Display form only: collapse the home directory prefix to "~" everywhere in
 // rendered paths. Matching and file checks keep the raw configured paths.
 function shorten(text) {
   if (typeof text !== 'string' || HOME.length <= 1) return text;
   return text.split(HOME + '/').join('~/');
+}
+
+const emptyBucket = () => ({ total: 0, errors: 0, ops: {}, lastUsed: 0 });
+
+function todayKey() {
+  const d = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
 export const inject = ['webServer', 'subprocess', 'configEditor'];
@@ -30,11 +40,25 @@ function needlesFor(command) {
 
 export function apply(ctx) {
   const startedAt = Date.now();
-  const usage = new Map();
-  const bucket = id => {
-    let u = usage.get(id);
-    if (!u) { u = { total: 0, errors: 0, ops: {}, lastUsed: 0 }; usage.set(id, u); }
-    return u;
+
+  // Durable per-day usage, persisted beside the package:
+  // { days: { 'YYYY-MM-DD': { servers: { <id>: bucket }, unmatched: bucket } } }
+  let state = { days: {} };
+  try {
+    const loaded = JSON.parse(readFileSync(STATE_PATH, 'utf8'));
+    if (loaded && typeof loaded === 'object' && loaded.days && typeof loaded.days === 'object') state = loaded;
+  } catch (_) {}
+
+  const persist = () => {
+    try { writeFileSync(STATE_PATH, JSON.stringify(state)); } catch (_) {}
+  };
+
+  const dayData = key => {
+    let day = state.days[key];
+    if (!day || typeof day !== 'object') { day = { servers: {}, unmatched: emptyBucket() }; state.days[key] = day; }
+    if (!day.servers || typeof day.servers !== 'object') day.servers = {};
+    if (!day.unmatched || typeof day.unmatched !== 'object') day.unmatched = emptyBucket();
+    return day;
   };
 
   const serversConfig = () => {
@@ -89,24 +113,41 @@ export function apply(ctx) {
     return null;
   }
 
+  function bucketSum(id) {
+    const sum = emptyBucket();
+    for (const day of Object.values(state.days)) {
+      const b = id === UNMATCHED ? day.unmatched : day.servers && day.servers[id];
+      if (!b) continue;
+      sum.total += b.total || 0;
+      sum.errors += b.errors || 0;
+      for (const [op, n] of Object.entries(b.ops || {})) sum.ops[op] = (sum.ops[op] || 0) + n;
+      if ((b.lastUsed || 0) > sum.lastUsed) sum.lastUsed = b.lastUsed;
+    }
+    return sum;
+  }
+
+  const bucketFor = (dayObj, id) => (id === UNMATCHED ? dayObj.unmatched : dayObj.servers[id]) || emptyBucket();
+
   async function snapshot() {
     const servers = serversConfig();
     const processes = await listProcesses().catch(() => null);
+    const day = todayKey();
+    const todayData = dayData(day);
     const rows = [];
     if (servers) {
       for (const [id, server] of Object.entries(servers)) {
         const command = String(server.command || '');
         const hit = matchProcess(processes, command);
-        const state = !processes ? 'unknown' : hit ? 'running' : (command && binaryOk(command) ? 'ready' : 'missing');
+        const state2 = !processes ? 'unknown' : hit ? 'running' : (command && binaryOk(command) ? 'ready' : 'missing');
         rows.push({
           id,
           command: shorten(command),
           args: shorten(Array.isArray(server.args) ? server.args.join(' ') : ''),
           extensions: Object.keys(server.extensionToLanguage || {}),
-          state,
+          state: state2,
           pid: hit ? hit.pid : null,
           processCommand: shorten(hit ? hit.command : ''),
-          usage: usage.get(id) || { total: 0, errors: 0, ops: {}, lastUsed: 0 },
+          usage: { today: bucketFor(todayData, id), all: bucketSum(id) },
         });
       }
     }
@@ -115,7 +156,8 @@ export function apply(ctx) {
       lspMounted: !!servers,
       startedAt,
       generatedAt: Date.now(),
-      unmatched: usage.get(UNMATCHED) || { total: 0, errors: 0, ops: {}, lastUsed: 0 },
+      day,
+      unmatched: { today: bucketFor(todayData, UNMATCHED), all: bucketSum(UNMATCHED) },
       servers: rows,
     };
   }
@@ -148,11 +190,13 @@ export function apply(ctx) {
           if (server.extensionToLanguage && Object.prototype.hasOwnProperty.call(server.extensionToLanguage, ext)) { id = serverId; break; }
         }
       }
-      const u = bucket(id);
-      u.total += 1;
-      if (result && result.isError) u.errors += 1;
-      if (operation) u.ops[operation] = (u.ops[operation] || 0) + 1;
-      u.lastUsed = Date.now();
+      const dayObj = dayData(todayKey());
+      const bucket = id === UNMATCHED ? dayObj.unmatched : (dayObj.servers[id] = dayObj.servers[id] || emptyBucket());
+      bucket.total += 1;
+      if (result && result.isError) bucket.errors += 1;
+      if (operation) bucket.ops[operation] = (bucket.ops[operation] || 0) + 1;
+      bucket.lastUsed = Date.now();
+      persist();
     } catch (_) {}
   }), 'lspstatus: usage');
 }
