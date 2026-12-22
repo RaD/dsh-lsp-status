@@ -39,6 +39,8 @@ window.__ModuleLoader__.load({
     }
 
     function Page({ data, onRefresh }) {
+      const health = data.health || {};
+      const warnings = health.warnings || [];
       const servers = data.servers || [];
       const running = servers.filter(s => s.state === 'running').length;
       const broken = servers.filter(s => s.state === 'missing').length;
@@ -75,6 +77,10 @@ window.__ModuleLoader__.load({
             h('h1', null, 'LSP статус'),
             h('p', null, 'Живость процессов, пути запуска и использование в попугаях')),
           h('button', { className: 'ls-btn', onClick: onRefresh }, '↻  Обновить')),
+        warnings.length ? h('div', { className: 'ls-banner' },
+          warnings.map((w, i) => h('div', { key: i, className: 'ls-banner-line' }, '⚠ ' + w)),
+          health.repair ? h('code', { className: 'ls-repair' }, health.repair) : null,
+          h('div', { className: 'ls-banner-hint' }, 'Выполни команду один раз, затем set_plugin include:lsp-stdio enabled: true (или перезапуск DSH).')) : null,
         h('div', { className: 'ls-cards' },
           h(StatCard, {
             label: 'Состояние', accent: true, big: servers.length ? running + ' / ' + servers.length : '—',
@@ -109,7 +115,10 @@ window.__ModuleLoader__.load({
               h('thead', null, h('tr', null, ['Сервер', 'Статус', 'Запуск', 'Расширения', 'Попугаи', 'Ошибки', 'Последний вызов'].map(x => h('th', { key: x }, x)))),
               h('tbody', null, body))),
           h('div', { className: 'ls-foot' },
-            'Счётчики в памяти: обнуляются при перезапуске DSH. Вызовы инструмента lsp по файлам без подходящего провайдера попадают в «без провайдера».')));
+            'Статистика по дням хранится в state.json рядом с плагином и переживает перезапуски. Вызовы lsp по файлам без подходящего провайдера попадают в «без провайдера».',
+            (!warnings.length && health.dshVersion && health.lspVersions)
+              ? h('div', { className: 'ls-foot-ok' }, '✓ LSP-пакеты ' + (health.lspVersions['@deepseek-ai/dsh-lsp-stdio'] || '?') + ' соответствуют DSH ' + health.dshVersion)
+              : null)));
     }
 
     const css = `
@@ -163,6 +172,11 @@ window.__ModuleLoader__.load({
 .ls-hover-cell{position:relative;display:block;max-width:100%;cursor:help}.ls-clip{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ls-hover-cell:hover{z-index:50}.ls-hover-cell:hover::after{content:attr(title);position:absolute;left:-8px;top:calc(100% + 6px);z-index:50;max-width:420px;min-width:max-content;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-overlay);color:var(--dsw-alias-label-primary);box-shadow:0 8px 24px color-mix(in srgb,var(--dsw-alias-label-primary) 18%,transparent);white-space:normal;font-weight:400;font-size:12px;line-height:1.35;pointer-events:none;opacity:0;animation:ls-tooltip-in .12s ease .55s forwards}@keyframes ls-tooltip-in{to{opacity:1}}
 .ls-empty{text-align:center!important;padding:44px!important;color:var(--dsw-alias-label-secondary)}
 .ls-foot{padding:14px 22px 18px;font-size:12px;color:var(--dsw-alias-label-secondary);border-top:1px solid var(--dsw-alias-border-l1)}
+.ls-banner{margin-bottom:20px;padding:16px 20px;border-radius:12px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,var(--dsw-alias-bg-layer-1));border:1px solid color-mix(in srgb,var(--dsw-alias-state-error-primary) 45%,var(--dsw-alias-border-l1));color:var(--dsw-alias-label-primary);font-size:13px}
+.ls-banner-line{margin:2px 0;font-weight:600}
+.ls-repair{display:block;margin-top:10px;padding:9px 12px;border-radius:8px;background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l1);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;white-space:nowrap;overflow:auto;color:var(--dsw-alias-label-primary)}
+.ls-banner-hint{margin-top:8px;color:var(--dsw-alias-label-secondary);font-size:11.5px}
+.ls-foot-ok{margin-top:6px;color:var(--dsw-alias-state-success-primary);font-weight:600}
 @media(max-width:860px){.ls-page{padding:24px 18px}.ls-cards{grid-template-columns:1fr}}
 `;
 

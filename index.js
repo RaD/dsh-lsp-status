@@ -1,9 +1,11 @@
-import { accessSync, constants, readFileSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 const LSP_PACKAGE = '@deepseek-ai/dsh-lsp-stdio';
 const UNMATCHED = '__unmatched__';
+const LSP_PIN_PACKAGES = ['@deepseek-ai/dsh-lsp', '@deepseek-ai/dsh-lsp-stdio', '@deepseek-ai/dsh-tool-lsp'];
+const LSP_RUNTIME_PACKAGES = ['@deepseek-ai/dsh-error', '@deepseek-ai/dsh-fs', '@deepseek-ai/dsh-timeout', '@deepseek-ai/dsh-tools'];
 const HOME = homedir();
 const STATE_PATH = fileURLToPath(new URL('./state.json', import.meta.url));
 
@@ -15,6 +17,47 @@ function shorten(text) {
 }
 
 const emptyBucket = () => ({ total: 0, errors: 0, ops: {}, lastUsed: 0 });
+
+function readJsonSafe(path) {
+  try { return JSON.parse(readFileSync(path, 'utf8')); } catch (_) { return null; }
+}
+
+// Compare the running DSH release (installation anchor package.json) with the
+// profile-installed LSP package versions (profile node_modules) — catches a
+// DSH update before it breaks the pinned entries on next composition.
+function detectHealth(editor, dshAnchorPath, profileDir) {
+  const dsh = dshAnchorPath ? readJsonSafe(dshAnchorPath) : null;
+  const dshVersion = dsh && dsh.version ? String(dsh.version) : null;
+  const lspVersions = {};
+  for (const name of LSP_PIN_PACKAGES) {
+    const pkg = profileDir ? readJsonSafe(profileDir + '/node_modules/' + name + '/package.json') : null;
+    lspVersions[name] = pkg && pkg.version ? String(pkg.version) : null;
+  }
+  const warnings = [];
+  const missing = LSP_PIN_PACKAGES.filter(name => !lspVersions[name]);
+  if (missing.length) warnings.push('Не установлены пакеты: ' + missing.join(', '));
+  if (dshVersion && !missing.length) {
+    const off = LSP_PIN_PACKAGES.filter(name => lspVersions[name] !== dshVersion);
+    if (off.length) warnings.push('Версии LSP-пакетов (' + [...new Set(LSP_PIN_PACKAGES.map(name => lspVersions[name]))].join(', ') + ') не совпадают с рантаймом DSH (' + dshVersion + ') — обнови их под новую версию');
+  }
+  for (const name of LSP_RUNTIME_PACKAGES) {
+    const pkg = profileDir ? readJsonSafe(profileDir + '/node_modules/' + name + '/package.json') : null;
+    const version = pkg && pkg.version ? String(pkg.version) : null;
+    if (dshVersion && version && version !== dshVersion) warnings.push('Runtime-зависимость ' + name + ' ' + version + ' не совпадает с DSH ' + dshVersion);
+  }
+  let providerMounted = null;
+  try {
+    providerMounted = !!(editor && editor.entries().some(entry => {
+      const row = entry || {};
+      return row.name === LSP_PACKAGE || String(row.id || '').includes('lsp-stdio');
+    }));
+    if (providerMounted === false) warnings.push('Провайдер @deepseek-ai/dsh-lsp-stdio не активен в композиции — LSP-вызовы вернут LSP_UNAVAILABLE');
+  } catch (_) {}
+  const repair = dshVersion
+    ? 'cd ~/.dsh/profiles/desktop && pnpm add ' + LSP_PIN_PACKAGES.concat(LSP_RUNTIME_PACKAGES).map(name => name + '@' + dshVersion).join(' ')
+    : null;
+  return { dshVersion, lspVersions, providerMounted, warnings, repair };
+}
 
 function todayKey() {
   const d = new Date();
@@ -40,6 +83,48 @@ function needlesFor(command) {
 
 export function apply(ctx) {
   const startedAt = Date.now();
+  const dshAnchorPath = (process.resourcesPath ? process.resourcesPath + '/app.asar/dsh/node_modules/@deepseek-ai/dsh/package.json' : null)
+    || (process.env.DSH_INSTALL_DIR ? process.env.DSH_INSTALL_DIR + '/package.json' : null);
+
+  // The harness injects DSH_PROFILE_DIR into shell calls but not into its own
+  // process env, so the profile directory is probed through one subprocess.
+  let profileDirCache = process.env.DSH_PROFILE_DIR || null;
+  let profileDirProbe = null;
+  const getProfileDir = () => {
+    if (profileDirCache) return Promise.resolve(profileDirCache);
+    if (!ctx.subprocess) return Promise.resolve(null);
+    if (!profileDirProbe) {
+      profileDirProbe = (async () => {
+        const handle = ctx.subprocess.spawn({
+          argv: ['/bin/sh', '-c', 'printf %s "$DSH_PROFILE_DIR"'],
+          cwd: '/',
+          stdio: { stdin: 'ignore', stdout: { maxBytes: 4096 }, stderr: { maxBytes: 2048 } },
+          graceMs: 2000,
+        });
+        await handle.done.catch(() => null);
+        const text = handle.collected.stdout ? handle.collected.stdout.readFrom(0).text : '';
+        profileDirCache = text || null;
+        return profileDirCache;
+      })().catch(() => null);
+    }
+    return profileDirProbe;
+  };
+  const scanProfileDir = () => {
+    try {
+      const base = HOME + '/.dsh/profiles';
+      for (const name of readdirSync(base)) {
+        const candidate = base + '/' + name;
+        if (readJsonSafe(candidate + '/node_modules/@deepseek-ai/dsh-lsp-stdio/package.json')) return candidate;
+      }
+    } catch (_) {}
+    return null;
+  };
+  const resolveProfileDir = async () => {
+    if (process.env.DSH_PROFILE_DIR) return process.env.DSH_PROFILE_DIR;
+    const probed = await getProfileDir();
+    if (probed) return probed;
+    return scanProfileDir();
+  };
 
   // Durable per-day usage, persisted beside the package:
   // { days: { 'YYYY-MM-DD': { servers: { <id>: bucket }, unmatched: bucket } } }
@@ -131,6 +216,7 @@ export function apply(ctx) {
   async function snapshot() {
     const servers = serversConfig();
     const processes = await listProcesses().catch(() => null);
+    const profileDir = await resolveProfileDir();
     const day = todayKey();
     const todayData = dayData(day);
     const rows = [];
@@ -154,6 +240,7 @@ export function apply(ctx) {
     return {
       ok: true,
       lspMounted: !!servers,
+      health: detectHealth(ctx.configEditor, dshAnchorPath, profileDir),
       startedAt,
       generatedAt: Date.now(),
       day,
@@ -199,4 +286,5 @@ export function apply(ctx) {
       persist();
     } catch (_) {}
   }), 'lspstatus: usage');
+
 }
