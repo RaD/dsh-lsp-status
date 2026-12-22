@@ -178,12 +178,27 @@ window.__ModuleLoader__.load({
 .ls-repair{display:block;margin-top:10px;padding:9px 12px;border-radius:8px;background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l1);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;white-space:nowrap;overflow:auto;color:var(--dsw-alias-label-primary)}
 .ls-banner-hint{margin-top:8px;color:var(--dsw-alias-label-secondary);font-size:11.5px}
 .ls-foot-ok{margin-top:6px;color:var(--dsw-alias-state-success-primary);font-weight:600}
+.ls-dock{position:relative;order:1;z-index:30;display:inline-flex;align-items:center;gap:5px;padding:3px 12px;border-radius:99px;border:none;background:transparent;font-family:inherit;font-size:11.5px;line-height:1.45;color:var(--dsw-alias-label-secondary);white-space:nowrap;cursor:pointer;transition:background .15s,color .15s}
+.ls-dock:hover,.ls-dock:focus-visible{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.ls-dock:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.ls-dock b{color:var(--dsw-alias-brand-primary);font-weight:700;font-variant-numeric:tabular-nums}
+.ls-pop{position:absolute;bottom:calc(100% + 8px);right:0;z-index:40;display:flex;flex-direction:column;min-width:210px;max-width:320px;max-height:44vh;overflow:auto;padding:12px 14px 10px;border-radius:12px;background:var(--dsw-alias-bg-overlay);border:1px solid var(--dsw-alias-border-l1);box-shadow:0 8px 24px color-mix(in srgb,var(--dsw-alias-label-primary) 18%,transparent);text-align:left;white-space:normal;font-size:12px;line-height:1.45;color:var(--dsw-alias-label-primary);opacity:0;visibility:hidden;transform:translateY(3px);transition:opacity .12s ease .25s,transform .12s ease .25s,visibility 0s linear .37s}
+.ls-pop::before{content:'';position:absolute;top:100%;right:0;width:100%;height:9px}
+.ls-dock:hover .ls-pop,.ls-dock:focus-visible .ls-pop{opacity:1;visibility:visible;transform:translateY(0);transition:opacity .1s ease .15s,transform .1s ease .15s,visibility 0s linear .15s}
+.ls-pop-title{font-size:10.5px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--dsw-alias-label-secondary);margin-bottom:6px}
+.ls-pop-row{display:flex;justify-content:space-between;align-items:baseline;gap:18px;padding:2px 0}
+.ls-pop-lang{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ls-pop-val{flex:none;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary)}
+.ls-pop-val b{color:var(--dsw-alias-brand-primary);font-weight:700}
+.ls-pop-empty{color:var(--dsw-alias-label-secondary);padding:2px 0}
+.ls-pop-foot{margin-top:7px;padding-top:7px;border-top:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-secondary);font-size:11px}
+.ls-pop-hint{display:block;margin-top:3px;color:var(--dsw-alias-brand-primary);opacity:.85}
 @media(max-width:860px){.ls-page{padding:24px 18px}.ls-cards{grid-template-columns:1fr}}
 `;
 
     return {
       name: '@local/lspstatus',
-      inject: ['slots', 'locale'],
+      inject: ['slots', 'locale', 'layout'],
       apply(ctx) {
         const styleTag = document.createElement('style');
         styleTag.setAttribute('data-plugin', '@local/lspstatus');
@@ -210,6 +225,47 @@ window.__ModuleLoader__.load({
           return h(Page, { data: current, onRefresh: refresh });
         };
 
+        const DockBadge = () => {
+          const [, redraw] = React.useState(0);
+          React.useEffect(() => { listeners.add(redraw); return () => listeners.delete(redraw); }, []);
+          const a = current.activity || {};
+          const t = a.today || { lsp: 0, tools: 0, pct: null };
+          const pct = t.pct === null || t.pct === undefined ? '—' : t.pct + '%';
+          const lspToday = t.lsp || 0;
+          const allTime = (a.all && a.all.lsp) || 0;
+          const unmatched = (current.unmatched && current.unmatched.today && current.unmatched.today.total) || 0;
+          // Per-language breakdown of today's lsp calls: each row's share is
+          // of today's lsp calls; the overall share of tool calls stays in foot.
+          const rows = (current.servers || [])
+            .map(s => ({ id: s.id, n: (s.usage && s.usage.today && s.usage.today.total) || 0 }))
+            .filter(r => r.n > 0)
+            .sort((x, y) => y.n - x.n);
+          const openPanel = () => {
+            try { if (ctx.layout && ctx.layout.selectPanel) ctx.layout.selectPanel(PANEL_ID); } catch (_) {}
+          };
+          return h('button', {
+            type: 'button',
+            className: 'ls-dock',
+            onClick: openPanel,
+            'aria-label': 'Статистика LSP за сегодня — открыть панель LSP статус',
+          },
+            '🦜 LSP ', h('b', null, pct),
+            h('span', { className: 'ls-pop', 'aria-hidden': true },
+              h('span', { className: 'ls-pop-title' }, 'LSP-вызовы сегодня'),
+              rows.length ? rows.map(r => h('span', { key: r.id, className: 'ls-pop-row' },
+                h('span', { className: 'ls-pop-lang' }, r.id),
+                h('span', { className: 'ls-pop-val' }, fmt(r.n) + ' · ', h('b', null, Math.round(r.n / lspToday * 100) + '%'))))
+                : h('span', { className: 'ls-pop-empty' }, lspToday > 0 ? 'Все вызовы — без подходящего провайдера' : 'Сегодня lsp-вызовов не было'),
+              unmatched > 0 ? h('span', { className: 'ls-pop-row' },
+                h('span', { className: 'ls-pop-lang' }, 'без провайдера'),
+                h('span', { className: 'ls-pop-val' }, fmt(unmatched))) : null,
+              h('span', { className: 'ls-pop-foot' },
+                lspToday + ' из ' + fmt(t.tools || 0) + ' tool-вызовов' +
+                  (t.pct !== null && t.pct !== undefined ? ' · ' + t.pct + '%' : '') +
+                  ' · всего за всё время: ' + fmt(allTime),
+                h('span', { className: 'ls-pop-hint' }, 'клик — открыть панель «LSP статус»'))));
+        };
+
         ctx.effect(() => {
           const timer = setInterval(refresh, 5000);
           return () => clearInterval(timer);
@@ -219,6 +275,8 @@ window.__ModuleLoader__.load({
           { name: 'sidebar.panellist', id: PANEL_ID, order: 21, label: () => 'LSP статус' }, Icon)), 'lspstatus: sidebar');
         ctx.effect(() => ctx.slots.inject('main', () => ctx.slots.register(
           { name: 'main', key: PANEL_ID }, View)), 'lspstatus: panel');
+        ctx.effect(() => ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register(
+          { name: 'conversation.composer.dock', id: PANEL_ID, order: 999, label: () => 'LSP' }, DockBadge)), 'lspstatus: dock');
       },
     };
   },
